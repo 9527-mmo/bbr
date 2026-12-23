@@ -99,8 +99,15 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 pkg=linux-xanmod-lts-x64v3
 if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || :) != 'install ok installed' ]]; then
   apt-get -o DPkg::Lock::Timeout=180 update
-  apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends ca-certificates curl gpg iproute2 procps kmod
-  curl -fsSL --retry 4 https://dl.xanmod.org/archive.key -o "$tmp/key"
+  apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends ca-certificates curl wget gpg iproute2 procps kmod
+  url=https://dl.xanmod.org/archive.key
+  echo "[XanMod] $url"
+  if ! wget --https-only --timeout=20 --tries=2 -nv -O "$tmp/key" "$url"; then
+    echo "[XanMod] wget failed, trying IPv4 curl" >&2
+    curl -4 --proto '=https' -fsSL --max-time 45 --retry 2 -w 'XanMod key HTTP %{http_code}\n' "$url" -o "$tmp/key" ||
+      die "XanMod key download failed: $url. Kernel installation stopped."
+  fi
+  gpg --batch --show-keys "$tmp/key" >/dev/null || die "Invalid XanMod key"
   gpg --batch --dearmor -o "$tmp/key.gpg" "$tmp/key"
   key=/etc/apt/keyrings/bbr-xanmod.gpg
   install -Dm644 "$tmp/key.gpg" "$key"
