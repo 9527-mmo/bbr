@@ -36,7 +36,27 @@ apply(){
   [[ -n $dev ]] || die "No default IPv4 route. Timer will retry."
   tree=$(tc qdisc show dev "$dev")
   if grep -q '^qdisc mq .* root' <<<"$tree"; then
-    mapfile -t parents < <(awk '$4=="parent" && $5 ~ /^[0-9a-f]*:[0-9a-f]+$/ {print $5}' <<<"$tree")
+    local before filters
+    if grep -Eq '^qdisc mq 0: root' <<<"$tree" &&
+       grep -Eq '^qdisc (fq_codel|pfifo_fast) 0: parent ' <<<"$tree"; then
+      # Only rebuild the anonymous, all-default mq tree. Never flatten mq.
+      before=$(awk '
+        $1=="qdisc" && $2=="mq" && $3=="0:" && $4=="root" {next}
+        $1=="qdisc" && $2~/^(fq|fq_codel|pfifo_fast)$/ && $3=="0:" && $4=="parent" && $5~/^0?:[0-9a-f]+$/ {n++;next}
+        NF {bad=1}
+        END {if(bad || !n) exit 1; print n}' <<<"$tree") || die "Preserving mixed or custom mq tree"
+      filters=$(tc filter show dev "$dev" root)
+      [[ -z $filters ]] || die "Preserving root filters"
+      echo "Rebuilding anonymous mq on $dev with handle 1: ($before queues)"
+      tc qdisc replace dev "$dev" root handle 1: mq
+      tree=$(tc qdisc show dev "$dev")
+      grep -q '^qdisc mq 1: root' <<<"$tree" || die "mq handle verification failed"
+      [[ $(awk '$4=="parent" && $5~/^1:[0-9a-f]+$/ {n++} END{print n+0}' <<<"$tree") == "$before" ]] || die "mq queue count changed"
+    fi
+    local major
+    major=$(awk '$2=="mq" && $4=="root"{print $3}' <<<"$tree")
+    [[ $major != 0: ]] || major=:
+    mapfile -t parents < <(awk -v m="$major" '$4=="parent" && (index($5,m)==1 || (m==":" && index($5,"0:")==1)) {print $5}' <<<"$tree")
     (( ${#parents[@]} )) || die "No mq leaves"
     for parent in "${parents[@]}"; do
       case $(awk -v p="$parent" '$4=="parent" && $5==p {print $2}' <<<"$tree") in
@@ -180,7 +200,7 @@ UNIT
 systemctl daemon-reload
 systemctl enable bbr-lock.service bbr-lock.timer
 systemctl restart bbr-lock.timer
-systemctl restart bbr-lock.service
+systemctl restart bbr-lock.service || { journalctl -u bbr-lock.service -n 12 --no-pager; exit 1; }
 status
 systemctl is-enabled --quiet bbr-lock.service
 systemctl is-enabled --quiet bbr-lock.timer
