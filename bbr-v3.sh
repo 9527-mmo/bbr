@@ -99,19 +99,36 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 pkg=linux-xanmod-lts-x64v3
 if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || :) != 'install ok installed' ]]; then
   apt-get -o DPkg::Lock::Timeout=180 update
-  apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends ca-certificates curl wget gpg iproute2 procps kmod
-  url=https://dl.xanmod.org/archive.key
-  echo "[XanMod] $url"
-  if ! wget --https-only --timeout=20 --tries=2 -nv -O "$tmp/key" "$url"; then
-    echo "[XanMod] wget failed, trying IPv4 curl" >&2
-    curl -4 --proto '=https' -fsSL --max-time 45 --retry 2 -w 'XanMod key HTTP %{http_code}\n' "$url" -o "$tmp/key" ||
-      die "XanMod key download failed: $url. Kernel installation stopped."
-  fi
-  gpg --batch --show-keys "$tmp/key" >/dev/null || die "Invalid XanMod key"
-  gpg --batch --dearmor -o "$tmp/key.gpg" "$tmp/key"
+  apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends ca-certificates iproute2 procps kmod
+  echo "[XanMod] Checking bundled archive key"
+  # https://dl.xanmod.org/archive.key  D38D7D1DA1349567ADED882D86F7D09EE734E623
+  base64 -d >"$tmp/key.gpg" <<'XANMOD_KEY'
+mQENBFhxW04BCAC61HuxBVf1XJiQjXu/DSAtVcnuK38geDoDjcqFtHskFy32NgJGX118EFNym6no
+F+oibaSftI9yjHthWvMnYZ/+DPwd7YZhbAjBvxMIQCsP6cFVxrgcVV8g+uh4TCfbpalDBFoncRhQ
+CgkmDN9Vd4kIWRh6BHJuzpKB/h2KxUHZVEKgWlK2dR1xUtbrc+kp8gLwPbxTgC3tZ4x2uMMMlnby
+CMSRa5oJ/AvoW4W1XphKL9ivsFHMPSQkUBDvgv2RPw+0XBxPy8SYE0r0onx0ZIpjJRTODt3bSV6/
+0owwlpNogV9bT8HYkl3+w3mTwax6S1akHZuJtLkZS0uUBz1BHt5bABEBAAG0IVhhbk1vZCBLZXJu
+ZWwgPGtlcm5lbEB4YW5tb2Qub3JnPokBNwQTAQgAIQUCWHFbTgIbAwULCQgHAgYVCAkKCwIEFgID
+AQIeAQIXgAAKCRCG99Ce5zTmIwTmB/9/S4rmwU6efDgEaBDwBDbOfLBAP2+kDpabjG4K+V4NSvDq
+lPN49KrI7C21jHghAa2VuTPbSZVQ9ziUd5DjX9OuXov8CYVG+rrlG1UadHS8SBpgw0gNylEvo9/U
+6u0hl8mrbVOlpzu+eE+e4cMTHax2y580fC2xmnM8wKgyRFEyVc6ilWU+UNTAeUFlg0YfU3cV1Ut4
+DzVFfamtNYg0p7Q/9MSyVgFpt5C2U5prk4wi++51OgrtaNhMrUhzYXLINWVF6IrXhQ+mkI/FWXUZ
+0oyVo55v+dQzuds/gos90q+tKyE514pYAmwQSftSjf+RmHOMpPQyMZZKSywrz4vlfveDuQENBFhx
+W04BCACs5bXq73MDb2+AsvNL2XkkbnzmE4K3k0gejB9OxrO+puAZn3wWyYIkb0Op8qVUh+/FIiW/
+uFfmdFD8BypC3YkCNfg6e74f5TT3qQciccpMGy62teo3jfhTT8E1OL1i76ALq7eNbByJKiKLBrTU
+DM6BDIeRZBWXQMase4+aqUAP47Kd/ByPsmCh/pzb6yPdDPKwkspELssdPXYI7enddjQsCPoBko0j
+8CTPgKqMTeCuKMXCtD2gtRBNeoVj4cbjZoZvBh8oJktzbYA8FX8eKdxIXhSP9MoVOPSWhxIQdwzk
+zUPK+0vUV8jANBTnGOkrRJPOHGPJWFWnTUGrzvcwi7czABEBAAGJAR8EGAEIAAkFAlhxW04CGwwA
+CgkQhvfQnuc05iMIswgAmzSpCHFGKdkFLdC673FidJcL8adKFTO5Mpyholc5N8vGROJbpso+Dpss
+F14NKoBfBWqPRgHxYzHakxHiNf0R2+EEwXH3rblzpx3PXzB0OgNeT9T0UStrGgc9nZ8nZVURHZZ2
+z5zakEWS+rB2TiSxz3YArR3wiTHQW49G09uZvfp65Mim2w+eUxbQ689eT0DlDI1d2eDP/j5lrv1e
+lsg3kBE2Awzdvi8DdGUpMFrSsYJwWS85uZrwbeAs/nPO62wNIvAbbRsWnDg3AV3vc02eRvy52tTB
+Y1W/67N02M4AxgPdukDDFZMifwa03yTHD/a57O4dFOnzsEVojBnbzQ7W7w==
+XANMOD_KEY
+  echo "58d4d6d3ce3a53b12037250a24b7ade62bbf9828c2346ff7ddc8ea1bc84388d6  $tmp/key.gpg" | sha256sum -c - || die "Invalid XanMod key"
   key=/etc/apt/keyrings/bbr-xanmod.gpg
   install -Dm644 "$tmp/key.gpg" "$key"
-  echo "deb [signed-by=$key] http://deb.xanmod.org $VERSION_CODENAME main" >/etc/apt/sources.list.d/bbr-xanmod.list
+  echo "deb [signed-by=$key] https://deb.xanmod.org $VERSION_CODENAME main" >/etc/apt/sources.list.d/bbr-xanmod.list
 fi
 apt-get -o APT::Update::Error-Mode=any update
 apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends "$pkg"
