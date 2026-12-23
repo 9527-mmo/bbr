@@ -1,10 +1,32 @@
 #!/bin/bash
-# Debian amd64, systemd + GRUB. Install once as root. Reboot separately.
+# Debian amd64, systemd + GRUB. Install once as root. Automatically reboots once per new kernel after checks.
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 die(){ echo "$*" >&2; exit 1; }
 nic(){ ip -4 route show default | awk '/^default/ && !n {for(i=1;i<NF;i++)if($i=="dev"){print $(i+1);n=1;break}}'; }
+state=/var/lib/bbr-v3
+confirm_boot(){
+  if [[ -s $state/pending && $(<"$state/pending") == "$(uname -r)" ]]; then
+    mv "$state/pending" "$state/confirmed"
+  fi
+}
+activate(){
+  local running
+  running=$(uname -r)
+  confirm_boot
+  [[ ! -e $state/pending ]] || die "Previous reboot pending or failed. Inspect $state/pending and GRUB. No repeat reboot."
+  if [[ $running == "$k" ]]; then echo "Target kernel active. No reboot."; return; fi
+  [[ ! -s $state/confirmed || $(<"$state/confirmed") != "$k" ]] || die "Previously booted this kernel. Respecting rollback."
+  [[ ! -e $state/attempted-$k ]] || die "Already attempted $k. No repeat reboot."
+  grub-reboot 0
+  grub-editenv /boot/grub/grubenv list | grep -Fx 'next_entry=0' >/dev/null || die "GRUB next_entry verification failed"
+  printf '%s\n' "$k" >"$state/pending"
+  touch "$state/attempted-$k"
+  echo "Verified settings. Rebooting from $running into $k."
+  sync
+  systemctl reboot
+}
 apply(){
   local dev tree parent updated
   for name in tcp_bbr sch_fq; do modprobe "$name" 2>/dev/null || :; done
@@ -33,6 +55,11 @@ apply(){
   elif ! grep -q '^qdisc fq .* root' <<<"$tree"; then
     die "Preserving unsupported root qdisc on $dev"
   fi
+  for name in tcp_rmem tcp_wmem; do
+    [[ $(sysctl -n "net.ipv4.$name" | awk '{print $3}') == 33554432 ]] || die "Buffer verification failed"
+  done
+  [[ $(sysctl -n net.core.default_qdisc) == fq ]] || die "FQ default verification failed"
+  confirm_boot
 }
 status(){
   uname -r
@@ -50,6 +77,12 @@ case ${1:-install} in
   *) die "Usage: bash bbr-v3.sh [install|status]" ;;
 esac
 [[ $EUID == 0 && -d /run/systemd/system ]] || die "Requires root and systemd"
+exec 9>/run/bbr-v3-installer.lock
+flock -n 9 || die "Installer already running"
+install -d -m700 "$state"
+if [[ -e $state/pending && $(<"$state/pending") != "$(uname -r)" ]]; then
+  die "Previous boot not confirmed. No repeat reboot. Check $state/pending"
+fi
 . /etc/os-release
 export LC_ALL=C
 [[ $ID == debian && $VERSION_CODENAME =~ ^(bookworm|trixie)$ && $(uname -m) == x86_64 ]] || die "Requires Debian 12/13 amd64"
@@ -72,9 +105,9 @@ if [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || :) != 'install ok ins
   key=/etc/apt/keyrings/bbr-xanmod.gpg
   install -Dm644 "$tmp/key.gpg" "$key"
   echo "deb [signed-by=$key] http://deb.xanmod.org $VERSION_CODENAME main" >/etc/apt/sources.list.d/bbr-xanmod.list
-  apt-get update
-  apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends "$pkg"
 fi
+apt-get -o APT::Update::Error-Mode=any update
+apt-get -o DPkg::Lock::Timeout=180 install -y --no-remove --no-install-recommends "$pkg"
 kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*xanmod*' -printf '%f\n' | sort -V | tail -1)
 k=${kernel#vmlinuz-}
 [[ -n $k && -s /boot/initrd.img-$k ]] || die "Missing XanMod image/initrd"
@@ -82,8 +115,17 @@ for option in ENA_ETHERNET BLK_DEV_NVME NET_SCH_FQ TCP_CONG_BBR; do
   grep -Eq "^CONFIG_$option=[ym]$" "/boot/config-$k" || die "Missing $option. Check boot configuration before reboot."
 done
 update-grub
-grep -Fq "$kernel" /boot/grub/grub.cfg || die "Missing GRUB entry"
-install -Dm755 "$0" /usr/local/sbin/bbr-v3
+grub-script-check /boot/grub/grub.cfg
+first=$(awk '$1=="menuentry"{inentry=1} inentry && ($1=="linux" || $1=="linuxefi"){print $2;exit}' /boot/grub/grub.cfg)
+[[ ${first##*/} == "$kernel" ]] || die "First GRUB kernel does not match $kernel. No automatic reboot."
+lsinitramfs "/boot/initrd.img-$k" > "$tmp/initrd"
+if grep -qx CONFIG_BLK_DEV_NVME=m "/boot/config-$k"; then
+  grep -Eq '/nvme\.ko(\..*)?$' "$tmp/initrd" || die "NVMe missing in initramfs"
+fi
+if grep -qx CONFIG_ENA_ETHERNET=m "/boot/config-$k"; then
+  modinfo -k "$k" ena >/dev/null || die "ENA driver missing"
+fi
+if [[ ! "$0" -ef /usr/local/sbin/bbr-v3 ]]; then install -Dm755 "$0" /usr/local/sbin/bbr-v3; fi
 cat >/etc/sysctl.d/99-zz-bbr-lock.conf <<'CFG'
 net.ipv4.tcp_congestion_control = bbr
 net.core.default_qdisc = fq
@@ -116,4 +158,6 @@ systemctl enable bbr-lock.service bbr-lock.timer
 systemctl restart bbr-lock.timer
 systemctl restart bbr-lock.service
 status
-[[ $(uname -r) == "$k" ]] || echo "Reboot into $k to activate the installed kernel."
+systemctl is-enabled --quiet bbr-lock.service
+systemctl is-enabled --quiet bbr-lock.timer
+activate
